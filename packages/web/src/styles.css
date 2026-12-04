@@ -465,6 +465,19 @@ code { font: 12.5px ui-monospace, 'SF Mono', Menlo, monospace; background: var(-
 .chip-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .chip-row .chip-btn[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
 .filters { margin-bottom: 14px; }
+/* Search, chips and filters stay pinned under the top bar while the list scrolls. */
+.txn-head {
+  position: sticky; top: calc(var(--sa-top) + 60px); z-index: 4;
+  margin: -8px -16px 6px; padding: 8px 16px 0;
+  max-height: calc(100dvh - var(--sa-top) - 60px - var(--nav-h) - var(--sa-bottom) - 24px); overflow-y: auto; overscroll-behavior: contain;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(20px) saturate(1.4); -webkit-backdrop-filter: blur(20px) saturate(1.4);
+}
+.txn-head .chip-row, .txn-head .filters { margin-bottom: 12px; }
+.desk-main .txn-head {
+  top: 0; margin: -16px -16px 6px; padding: 16px 16px 0;
+  max-height: calc(100dvh - 32px); border-radius: 0 0 var(--radius) var(--radius);
+}
 .row-price .credit { color: var(--success); }
 .check { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; cursor: pointer; }
 .check input { margin-top: 3px; width: 18px; height: 18px; accent-color: var(--accent); flex: none; }

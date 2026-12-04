@@ -66,6 +66,7 @@ export const TransactionsTab = ({ accounts, version, onOpenTransaction }: Props)
     <>
       <h1 className="page-title">Transactions</h1>
 
+      <div className="txn-head">
       <div className="txn-search">
         <label className="search-box">
           <Icon name="search" size={18} />
@@ -108,6 +109,7 @@ export const TransactionsTab = ({ accounts, version, onOpenTransaction }: Props)
           )}
         </section>
       )}
+      </div>
 
       {err && <p className="error small">{err}</p>}
       {!items && <div className="stack">{[0, 1, 2, 3, 4].map(i => <div key={i} className="skeleton" style={{ height: 60 }} />)}</div>}
