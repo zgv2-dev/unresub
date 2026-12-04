@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatMoney, LOCAL_CURRENCY } from '@unresub/core';
-import { api, type HistoryResponse, type HistoryRow } from '../api.ts';
-import { fmtDate, last4 } from '../format.ts';
+import { api, type HistoryResponse, type HistoryRow, type SubscriptionItem } from '../api.ts';
+import { fmtDate, last4, PERIOD_SHORT } from '../format.ts';
 import { Icon } from './Icon.tsx';
+import { Popover } from './Popover.tsx';
+import { ServiceIcon } from './ServiceIcon.tsx';
 
 type Props = {
   subscriptionKey: string;
+  /** Subscriptions made by hand from the same merchant: a charge can move into one of them. */
+  moveTargets?: SubscriptionItem[];
   /** Jump to the charge in the Transactions tab. */
   onOpenTransaction?: (transactionId: string) => void;
   /** Something changed (a charge unlinked or relinked): refresh the subscription list. */
@@ -15,12 +19,15 @@ type Props = {
 const SHOW = 6;
 
 /** Charge history for one subscription: newest first, UAH at each charge's rate, price changes and card moves. */
-export const SubscriptionHistory = ({ subscriptionKey, onOpenTransaction, onChanged }: Props) => {
+export const SubscriptionHistory = ({ subscriptionKey, moveTargets = [], onOpenTransaction, onChanged }: Props) => {
   const [data, setData] = useState<HistoryResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   const [unlinked, setUnlinked] = useState<HistoryRow | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [moving, setMoving] = useState<HistoryRow | null>(null);
+  const [moved, setMoved] = useState<string | null>(null);
+  const moveBtn = useRef<HTMLElement | null>(null);
 
   const load = useCallback(
     () => api.history(subscriptionKey).then(setData, e => setErr((e as Error).message)),
@@ -33,6 +40,22 @@ export const SubscriptionHistory = ({ subscriptionKey, onOpenTransaction, onChan
     try {
       await api.unlink(subscriptionKey, r.id);
       setUnlinked(r);
+      setMoved(null);
+      await load();
+      onChanged?.();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const move = async (r: HistoryRow, to?: string) => {
+    setMoving(null);
+    setBusy(r.id);
+    try {
+      const res = await api.move(subscriptionKey, r.id, to);
+      setUnlinked(null);
+      setMoved(`${res.moved === 1 ? `Charge from ${fmtDate(r.time)}` : `${res.moved} charges`} moved to ${res.name}.`);
       await load();
       onChanged?.();
     } catch (e) {
@@ -69,6 +92,8 @@ export const SubscriptionHistory = ({ subscriptionKey, onOpenTransaction, onChan
           <strong>{data.since ? `since ${fmtDate(data.since)}` : '—'}</strong>
         </div>
       </div>
+
+      {moved && !unlinked && <div className="history-undo small"><span>{moved}</span></div>}
 
       {unlinked && (
         <div className="history-undo small">
@@ -107,6 +132,15 @@ export const SubscriptionHistory = ({ subscriptionKey, onOpenTransaction, onChan
                     <Icon name="receipt" size={16} />
                   </button>
                 )}
+                <button
+                  className="icon-btn"
+                  disabled={busy === r.id}
+                  onClick={e => ((moveBtn.current = e.currentTarget), setMoving(r))}
+                  aria-label={`Move the ${fmtDate(r.time)} charge to another subscription`}
+                  title="Move to another subscription"
+                >
+                  <Icon name="transfer" size={16} />
+                </button>
                 <button className="icon-btn" disabled={busy === r.id} onClick={() => void unlink(r)} aria-label={`Not part of this subscription: ${fmtDate(r.time)}`} title="Not part of this subscription">
                   <Icon name="x" size={16} />
                 </button>
@@ -115,6 +149,26 @@ export const SubscriptionHistory = ({ subscriptionKey, onOpenTransaction, onChan
           </li>
         ))}
       </ul>
+
+      {moving && (
+        <Popover anchor={moveBtn} onClose={() => setMoving(null)} title="Move to" width={260} fixed>
+          <ul className="pop-list" role="listbox" aria-label="Move to">
+            <li role="option" aria-selected={false} onClick={() => void move(moving)}>
+              <Icon name="plus" size={16} />
+              <span className="pop-label">New subscription</span>
+            </li>
+            {moveTargets.map(t => (
+              <li key={t.key} role="option" aria-selected={false} onClick={() => void move(moving, t.key)}>
+                <ServiceIcon serviceId={t.serviceId} name={t.name} />
+                <span className="pop-label">
+                  {t.name}
+                  <em>{formatMoney(t.price, t.currency)} · {PERIOD_SHORT[t.period]}</em>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Popover>
+      )}
 
       {data.items.length > SHOW && (
         <button className="btn ghost sm" onClick={() => setAll(v => !v)}>

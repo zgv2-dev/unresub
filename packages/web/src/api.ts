@@ -464,6 +464,9 @@ export const api = {
     return call<{ total: number; items: TransactionRow[] }>(`/transactions?${qs}`);
   },
   history: (key: string) => call<HistoryResponse>(`/subscriptions/${encodeURIComponent(key)}/transactions`),
+  /** Moves a charge (and its billing chain, when the subscription mixes two) to a new subscription or one made by hand. */
+  move: (key: string, transactionId: string, to?: string) =>
+    call<{ key: string; name: string; moved: number }>(`/subscriptions/${encodeURIComponent(key)}/move`, { method: 'POST', body: JSON.stringify({ transactionId, to }) }),
   unlink: (key: string, transactionId: string) =>
     call<void>(`/subscriptions/${encodeURIComponent(key)}/unlink`, { method: 'POST', body: JSON.stringify({ transactionId }) }),
   relink: (transactionId: string) => call<void>(`/excluded-transactions/${encodeURIComponent(transactionId)}`, { method: 'DELETE' }),

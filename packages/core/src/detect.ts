@@ -1,4 +1,5 @@
 import { groupKeyOf, matchService, SUBSCRIPTION_MCCS, SERVICE_CATALOG } from './catalog.ts';
+import { splitChains } from './chains.ts';
 import { addPeriod, PERIOD_DAYS, toMajor } from './money.ts';
 import {
   LOCAL_CURRENCY,
@@ -31,6 +32,8 @@ const PERIOD_RANGES: [Period, number, number][] = [
   ['semiannual', 172, 192],
   ['annual', 350, 380],
 ];
+
+const CHAIN_PERIODS: Period[] = ['monthly', 'annual', 'weekly', 'quarterly', 'semiannual'];
 
 const GRACE_DAYS: Record<Period, number> = { weekly: 2, monthly: 4, quarterly: 7, semiannual: 10, annual: 14 };
 
@@ -79,6 +82,15 @@ interface SeriesEval {
   regularity: number;
   stability: number;
 }
+
+/** The first period whose billing chains hold a regular series; the chains that do. */
+const chainsOf = (txns: Transaction[], requireMinWeekly: boolean) => {
+  for (const period of CHAIN_PERIODS) {
+    const ok = splitChains(txns, period).filter(ch => (requireMinWeekly ? ch.length >= 3 : true) && evaluate(ch, requireMinWeekly)?.period === period);
+    if (ok.length) return ok;
+  }
+  return [];
+};
 
 const evaluate = (series: Transaction[], requireMinWeekly: boolean): SeriesEval | null => {
   if (series.length < 2) return null;
@@ -129,13 +141,15 @@ export const detectSubscriptions = (transactions: Transaction[], opts: DetectOpt
       for (const c of clusterByAmount(txns, 0.02)) {
         candidates.push({ key: `${groupKey}|${Math.abs(c[0]!.operationAmount)}`, series: c });
       }
-    } else if (service?.aggregator || txns.length >= 4) {
-      // Aggregators (Apple, Google Play) bill several subscriptions; unknown merchants only count
-      // when the exact same amount repeats at least 3 times, so groceries don't look recurring.
-      const aggregator = service?.aggregator ?? false;
-      for (const c of clusterByAmount(txns, aggregator ? 0.02 : 0)) {
-        if (!aggregator && c.length < 3) continue;
-        candidates.push({ key: `${groupKey}|${Math.abs(c[0]!.operationAmount)}`, series: c });
+    } else if (service || txns.length >= 4) {
+      // Known services (Apple, Google Play, YouTube) can bill several subscriptions; unknown merchants only
+      // count when the exact same amount repeats at least 3 times, so groceries don't look recurring.
+      for (const c of clusterByAmount(txns, service ? 0.02 : 0)) {
+        if (!service && c.length < 3) continue;
+        const ck = `${groupKey}|${Math.abs(c[0]!.operationAmount)}`;
+        // Same price, interleaved dates: separate billing chains, each its own subscription.
+        const chains = evaluate(c, !service) ? [c] : chainsOf(c, !service);
+        chains.forEach(ch => candidates.push({ key: ch[0] === c[0] ? ck : `${ck}@${ch[0]!.id}`, series: ch }));
       }
     }
 

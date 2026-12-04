@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { formatMoney, LOCAL_CURRENCY, type Period } from '@unresub/core';
+import { baseGroup, formatMoney, LOCAL_CURRENCY, type Period } from '@unresub/core';
 import { api, type CatalogEntry, type SubscriptionItem } from '../api.ts';
 import { fmtDate, PERIOD_LABEL, PERIOD_OPTIONS, PERIOD_SHORT, relative } from '../format.ts';
 import { Icon } from './Icon.tsx';
@@ -172,7 +172,12 @@ export const SubscriptionSheet = ({ s, catalog, others, onClose, onSaved, onHide
         )}
       </div>
 
-      <SubscriptionHistory subscriptionKey={s.key} onOpenTransaction={onOpenTransaction} onChanged={onRefresh} />
+      <SubscriptionHistory
+        subscriptionKey={s.key}
+        moveTargets={others.filter(o => o.manual && baseGroup(o.groupKey) === baseGroup(s.groupKey))}
+        onOpenTransaction={onOpenTransaction}
+        onChanged={onRefresh}
+      />
 
       <form id={formId} className="stack" onSubmit={e => (e.preventDefault(), void save())}>
         <div className="divider-title">Details</div>

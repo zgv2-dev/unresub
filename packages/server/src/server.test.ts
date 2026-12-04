@@ -532,6 +532,35 @@ describe('server', () => {
       await app.request(`/api/excluded-transactions/${encodeURIComponent(wrong)}`, { method: 'DELETE', headers: auth });
       expect((await get(`/api/subscriptions/${encodeURIComponent(sub.key)}/transactions`)).count).toBe(4);
     });
+
+    it('moves a charge, with its billing chain, out of a subscription that mixes two', async () => {
+      const id = seedSource(db);
+      const charge = (n: number, time: number, price: number) =>
+        ({ id: `yt-${n}`, time, description: 'GOOGLE *YouTube', mcc: 5815, amount: -price, accountCurrency: 980, operationAmount: -price, operationCurrency: 980, accountExternalId: 'acc', raw: null });
+      const day = 86_400;
+      // The 30th at 299 and the 5th at 300, glued into one subscription made by hand.
+      const rows = [charge(1, now - 65 * day, 29_900), charge(2, now - 35 * day, 29_900), charge(3, now - 30 * day, 30_000), charge(4, now - 5 * day, 29_900), charge(5, now - day, 30_000)];
+      db.insertTransactions(`${id}:acc`, rows);
+      const made = await post('/api/manual-subscriptions', { transactionId: 'yt-5', name: 'Tensor Games', period: 'monthly', attachIds: rows.map(r => r.id) });
+      const { key } = (await made.json()) as any;
+      expect((await get('/api/subscriptions')).items).toMatchObject([{ key, chargeCount: 5 }]);
+
+      const res = await post(`/api/subscriptions/${encodeURIComponent(key)}/move`, { transactionId: 'yt-5' });
+      expect(res.status).toBe(201);
+      const moved = (await res.json()) as any;
+      expect(moved.moved).toBe(2);
+      const items = (await get('/api/subscriptions')).items;
+      expect(Object.fromEntries(items.map((i: any) => [i.name, i.transactionIds.toSorted()]))).toEqual({
+        'Tensor Games': ['yt-1', 'yt-2', 'yt-4'],
+        'YouTube Premium': ['yt-3', 'yt-5'],
+      });
+
+      // And back into the one it came from: only that charge, the target's own chain is one.
+      expect((await post(`/api/subscriptions/${encodeURIComponent(moved.key)}/move`, { transactionId: 'yt-3', to: 'nope' })).status).toBe(400);
+      expect((await post(`/api/subscriptions/${encodeURIComponent(moved.key)}/move`, { transactionId: 'yt-3', to: key })).status).toBe(200);
+      const after = (await get('/api/subscriptions')).items;
+      expect(after.find((i: any) => i.key === key).chargeCount).toBe(4);
+    });
   });
 });
 

@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS manual_subscriptions (
   name         TEXT NOT NULL,
   service_id   TEXT,
   txn_ids      TEXT NOT NULL,      -- JSON array of attached transaction ids
+  chain_only   INTEGER NOT NULL DEFAULT 0, -- split off another subscription: only its own billing chain
   created_at   INTEGER NOT NULL
 );
 
@@ -240,6 +241,7 @@ export const openDb = (path: string) => {
   const cols = (table: string) => new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(c => c.name));
   if (!cols('subscription_overrides').has('merged_into')) db.exec('ALTER TABLE subscription_overrides ADD COLUMN merged_into TEXT');
   if (!cols('subscription_overrides').has('archived_at')) db.exec('ALTER TABLE subscription_overrides ADD COLUMN archived_at INTEGER');
+  if (!cols('manual_subscriptions').has('chain_only')) db.exec('ALTER TABLE manual_subscriptions ADD COLUMN chain_only INTEGER NOT NULL DEFAULT 0');
   migrateHidden(db);
 
   const q = {
@@ -283,7 +285,7 @@ export const openDb = (path: string) => {
         archived_at = excluded.archived_at, updated_at = excluded.updated_at`),
     manuals: db.prepare('SELECT * FROM manual_subscriptions ORDER BY created_at'),
     insertManual: db.prepare(
-      'INSERT INTO manual_subscriptions (key, group_key, match_amount, period, name, service_id, txn_ids, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO manual_subscriptions (key, group_key, match_amount, period, name, service_id, txn_ids, chain_only, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ),
     deleteManual: db.prepare('DELETE FROM manual_subscriptions WHERE key = ?'),
     txn: db.prepare('SELECT id FROM transactions WHERE id = ?'),
@@ -398,10 +400,10 @@ export const openDb = (path: string) => {
     listManual: (): ManualSubscription[] =>
       (q.manuals.all() as Record<string, any>[]).map(r => ({
         key: r.key, groupKey: r.group_key, matchAmount: r.match_amount, period: r.period, name: r.name,
-        serviceId: r.service_id, transactionIds: JSON.parse(r.txn_ids),
+        serviceId: r.service_id, transactionIds: JSON.parse(r.txn_ids), ...(r.chain_only ? { chainOnly: true } : {}),
       })),
     insertManual: (m: ManualSubscription) =>
-      void q.insertManual.run(m.key, m.groupKey, m.matchAmount, m.period, m.name, m.serviceId, JSON.stringify(m.transactionIds), now()),
+      void q.insertManual.run(m.key, m.groupKey, m.matchAmount, m.period, m.name, m.serviceId, JSON.stringify(m.transactionIds), m.chainOnly ? 1 : 0, now()),
     deleteManual: (key: string) => void q.deleteManual.run(key),
     excludedIds: () => new Set((q.excluded.all() as { txn_id: string }[]).map(r => r.txn_id)),
     excludeTransaction: (txnId: string, subscriptionKey: string | null) => void q.exclude.run(txnId, subscriptionKey, now()),

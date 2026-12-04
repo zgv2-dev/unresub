@@ -8,3 +8,4 @@ export * from './manual.ts';
 export * from './cardswitch.ts';
 export * from './mcc.ts';
 export * from './notify.ts';
+export * from './chains.ts';

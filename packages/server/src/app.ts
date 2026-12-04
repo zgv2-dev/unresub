@@ -19,6 +19,7 @@ import {
   PERIOD_DAYS,
   SERVICE_CATALOG,
   serviceById,
+  splitChains,
   type Period,
 } from '@unresub/core';
 import {
@@ -921,6 +922,54 @@ export const createApp = (deps: AppDeps) => {
     const manual = db.listManual().find(m => m.transactionIds.includes(transactionId));
     if (manual) db.setManualTransactionIds(manual.key, manual.transactionIds.filter(id => id !== transactionId));
     return c.body(null, 204);
+  });
+
+  /**
+   * Move a charge to a new subscription (`to` left out) or to one created by hand. When the subscription
+   * mixes several billing chains (two subscriptions from one merchant), the charge's whole chain moves with it.
+   */
+  api.post('/subscriptions/:key/move', async c => {
+    const { db, sync } = c.var.tenant;
+    const body = await readJson(c);
+    const transactionId = typeof body.transactionId === 'string' ? body.transactionId : '';
+    const to = typeof body.to === 'string' ? body.to : null;
+    const items = buildSubscriptionsView(db, sync).items;
+    const item = findSubscription(items, c.req.param('key'));
+    if (!item?.transactionIds.includes(transactionId)) throw new HTTPException(404, { message: 'That charge is not part of this subscription.' });
+    const target = to ? findSubscription(items, to) : null;
+    if (to && (!target?.manual || target.key === item.key)) throw new HTTPException(400, { message: 'Charges can only move to a subscription you created.' });
+
+    const ids = new Set(item.transactionIds);
+    const charges = db.listTransactions().filter(t => ids.has(t.id)).toSorted((a, b) => a.time - b.time);
+    const t = charges.find(x => x.id === transactionId)!;
+    const chains = splitChains(charges, item.period);
+    const moving = chains.length > 1 ? chains.find(ch => ch.includes(t))!.map(x => x.id) : [t.id];
+
+    const manuals = db.listManual();
+    for (const m of manuals) {
+      const kept = m.transactionIds.filter(id => !moving.includes(id));
+      if (kept.length !== m.transactionIds.length) db.setManualTransactionIds(m.key, kept);
+    }
+    db.unexcludeTransactions(moving);
+    if (target) {
+      const m = manuals.find(x => x.key === target.key)!;
+      db.setManualTransactionIds(m.key, [...new Set([...m.transactionIds.filter(id => !moving.includes(id)), ...moving])]);
+      return c.json({ key: m.key, name: target.name, moved: moving.length });
+    }
+    const service = matchService(t.description);
+    const key = `manual:${randomToken(6)}`;
+    const name = service?.name ?? t.counterName ?? (t.description.replace(/\s*[#№]?\d{3,}\S*/g, '').trim() || t.description);
+    db.insertManual({
+      key,
+      groupKey: groupKeyOf(t) || `txn:${t.id}`,
+      matchAmount: Math.abs(t.operationAmount),
+      period: item.period,
+      name,
+      serviceId: service?.id ?? null,
+      transactionIds: moving,
+      chainOnly: true,
+    });
+    return c.json({ key, name, moved: moving.length }, 201);
   });
 
   /** Undo an unlink. */
