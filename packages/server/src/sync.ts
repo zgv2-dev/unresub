@@ -11,6 +11,8 @@ export interface SyncOptions {
   log?: (msg: string) => void;
   /** Where exchange rates live; shared across users in multi-user mode. Defaults to this database. */
   rates?: RateStore;
+  /** Called after new bank data was stored (a sync run finished, a webhook arrived). */
+  onChange?: () => void;
 }
 
 export type RateStore = Pick<Db, 'insertRates' | 'rateNear'>;
@@ -211,6 +213,7 @@ export class SyncService {
       status.lastError = friendlyError(e);
     } finally {
       Object.assign(status, { running: false, phase: 'idle', currentAccountId: null, retrying: false, lastFinishedAt: nowS() });
+      this.opts.onChange?.();
     }
   }
 
@@ -259,6 +262,7 @@ export class SyncService {
     if (typeof balance === 'number') this.db.setBalance(account.id, balance);
     this.#log(`${sourceId} webhook: 1 transaction`);
     void this.refreshRates();
+    this.opts.onChange?.();
     return true;
   }
 

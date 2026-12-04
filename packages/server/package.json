@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file-if-exists=../../.env --import tsx --watch src/index.ts",
-    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/index.mjs",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/index.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "start": "node --env-file-if-exists=../../.env --import tsx src/index.ts",
     "start:prod": "node dist/index.mjs",
     "seed:demo": "node --env-file-if-exists=../../.env --import tsx src/seed-demo.ts",
@@ -14,9 +14,11 @@
     "@hono/node-server": "^2.1.11",
     "@simplewebauthn/server": "^13.3.3",
     "@unresub/core": "workspace:*",
-    "hono": "^4.13.21"
+    "hono": "^4.13.21",
+    "web-push": "4.0.0"
   },
   "devDependencies": {
+    "@types/web-push": "3.6.4",
     "esbuild": "^0.28.2"
   }
 }

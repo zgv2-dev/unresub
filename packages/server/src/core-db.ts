@@ -256,6 +256,8 @@ export const openCoreDb = (path: string) => {
 
     signupMode: (): SignupMode => ((q.setting.get('signup') as { value: string } | undefined)?.value === 'open' ? 'open' : 'invite'),
     setSignupMode: (mode: SignupMode) => void q.setSetting.run('signup', mode),
+    getSetting: (key: string) => (q.setting.get(key) as { value: string } | undefined)?.value ?? null,
+    setSetting: (key: string, value: string) => void q.setSetting.run(key, value),
 
     addRoute: (sourceId: string, userId: string) => void q.addRoute.run(sourceId, userId),
     routeOf: (sourceId: string) => (q.route.get(sourceId) as { user_id: string } | undefined)?.user_id ?? null,

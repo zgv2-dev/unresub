@@ -11,6 +11,7 @@ import { openDb, type Db } from './db.ts';
 import { SyncService } from './sync.ts';
 import { Tenants } from './tenants.ts';
 import { WebAuthn } from './webauthn.ts';
+import { Notifier } from './notifier.ts';
 import type { BankSource, SourceTransaction } from './sources/types.ts';
 
 const key = randomBytes(32);
@@ -531,5 +532,88 @@ describe('server', () => {
       await app.request(`/api/excluded-transactions/${encodeURIComponent(wrong)}`, { method: 'DELETE', headers: auth });
       expect((await get(`/api/subscriptions/${encodeURIComponent(sub.key)}/transactions`)).count).toBe(4);
     });
+  });
+});
+
+describe('notifications', () => {
+  // Noon in Kyiv, outside quiet hours.
+  const now = Date.UTC(2026, 11, 4, 10) / 1000;
+  const day = 86_400;
+  let sent: { endpoint: string; payload: any }[];
+  let notifier: Notifier;
+  let app: ReturnType<typeof createApp>;
+
+  beforeEach(() => {
+    core = openCoreDb(':memory:');
+    tenants = new Tenants(core, key, { dataDir: null, publicUrl: null, backfillMonths: 3, log: () => {} });
+    sent = [];
+    notifier = new Notifier(core, { instanceKey: key, publicUrl: null, log: () => {}, send: async (s, payload) => void sent.push({ endpoint: s.endpoint, payload: JSON.parse(payload) }) });
+    app = createApp({ core, tenants, sessions: new Sessions(core, 30), setupCodes: [], legacy: null, log: () => {}, notifier, webauthn: new WebAuthn({ publicUrl: null, androidCertFingerprints: [] }) });
+  });
+
+  const setup = () => {
+    const me = makeUser('nina');
+    const id = seedSource(me.db);
+    const insert = (series: ReturnType<typeof makeSeries>) =>
+      me.db.insertTransactions(`${id}:acc`, series.map(({ accountId: _, ...t }) => ({ ...t, accountExternalId: 'acc', raw: null })));
+    const loaded = () => me.db.markProgress(`${id}:acc`, me.sync.horizon(now), now);
+    const json = { ...me.headers, 'Content-Type': 'application/json' };
+    return { me, insert, loaded, json, t: tenants.get(me.user.id) };
+  };
+
+  it('keeps the VAPID key across restarts', () => {
+    expect(new Notifier(core, { instanceKey: key, publicUrl: null }).vapidPublicKey).toBe(notifier.vapidPublicKey);
+    expect(JSON.parse(core.getSetting('vapid')!).privateKey).not.toMatch(/^[\w-]{43}$/);
+  });
+
+  it('reminds once, announces new subscriptions after history loaded, and pushes to registered browsers', async () => {
+    const { me, insert, loaded, json, t } = setup();
+    expect((await app.request('/api/notifications/push', { method: 'PUT', headers: json, body: JSON.stringify({ endpoint: 'https://push.example/1', keys: { p256dh: 'p', auth: 'a' } }) })).status).toBe(204);
+
+    // While history loads nothing old is announced, but reminders still come.
+    insert(makeSeries({ description: 'NETFLIX.COM', period: 'monthly', price: 999, currency: 840, rate: 41, count: 3, last: addPeriod(now + 5 * 3_600, 'monthly', -1) }));
+    expect((await notifier.run(t, now)).map(n => n.kind)).toEqual(['upcoming']);
+    expect(await notifier.run(t, now)).toEqual([]);
+    expect(sent).toEqual([{ endpoint: 'https://push.example/1', payload: expect.objectContaining({ title: 'Netflix renews today' }) }]);
+
+    // Backfill done: the next run sets the baseline; a later new series is news.
+    loaded();
+    expect(await notifier.run(t, now)).toEqual([]);
+    insert(makeSeries({ description: 'ANTHROPIC', period: 'monthly', price: 2_000, currency: 840, rate: 41, count: 2, last: now - day }));
+    expect((await notifier.run(t, now)).map(n => [n.kind, n.title])).toEqual([['new_subscription', 'UnReSub found a new subscription: Anthropic (Claude)']]);
+
+    // The app polls by id; a fresh device starts from latestId.
+    const all = (await (await app.request('/api/notifications?after=0', { headers: me.headers })).json()) as any;
+    expect(all.items.map((n: any) => n.kind)).toEqual(['upcoming', 'new_subscription']);
+    expect(all.latestId).toBe(all.items.at(-1).id);
+    const after = (await (await app.request(`/api/notifications?after=${all.latestId}`, { headers: me.headers })).json()) as any;
+    expect(after.items).toEqual([]);
+  });
+
+  it('stays quiet at night and respects turned-off kinds', async () => {
+    const { insert, json, t } = setup();
+    insert(makeSeries({ description: 'NETFLIX.COM', period: 'monthly', price: 999, currency: 840, rate: 41, count: 3, last: addPeriod(now + 5 * 3_600, 'monthly', -1) }));
+    expect(await notifier.run(t, now - 8 * 3_600)).toEqual([]); // 04:00 in Kyiv
+    const r = await app.request('/api/notifications/settings', { method: 'PUT', headers: json, body: JSON.stringify({ kinds: { upcoming: false }, timeZone: 'Not/AZone' }) });
+    expect(((await r.json()) as any).settings).toEqual({ kinds: { upcoming: false, low_balance: true, new_subscription: true, price_change: true }, timeZone: 'Europe/Kyiv' });
+    expect(await notifier.run(t, now)).toEqual([]);
+  });
+
+  it('forgets a browser the push service says is gone', async () => {
+    const { me, insert, t } = setup();
+    me.db.addPushSubscription({ endpoint: 'https://push.example/gone', p256dh: 'p', auth: 'a' });
+    const gone = new Notifier(core, { instanceKey: key, publicUrl: null, log: () => {}, send: async () => { throw Object.assign(new Error('Gone'), { statusCode: 410 }); } });
+    insert(makeSeries({ description: 'NETFLIX.COM', period: 'monthly', price: 999, currency: 840, rate: 41, count: 3, last: addPeriod(now + 5 * 3_600, 'monthly', -1) }));
+    await gone.run(t, now);
+    expect(me.db.pushSubscriptions()).toEqual([]);
+  });
+
+  it("keeps each user's notifications to themselves", async () => {
+    const a = setup();
+    a.insert(makeSeries({ description: 'NETFLIX.COM', period: 'monthly', price: 999, currency: 840, rate: 41, count: 3, last: addPeriod(now + 5 * 3_600, 'monthly', -1) }));
+    await notifier.run(a.t, now);
+    const b = makeUser('oleh');
+    const list = (await (await app.request('/api/notifications?after=0', { headers: b.headers })).json()) as any;
+    expect(list.items).toEqual([]);
   });
 });

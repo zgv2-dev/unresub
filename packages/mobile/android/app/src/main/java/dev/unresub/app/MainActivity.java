@@ -12,6 +12,7 @@ public class MainActivity extends BridgeActivity {
         SplashScreen.installSplashScreen(this);
         registerPlugin(PasskeyPlugin.class);
         registerPlugin(SaveFilePlugin.class);
+        registerPlugin(NotificationsPlugin.class);
         super.onCreate(savedInstanceState);
 
         // Back walks the web app's history (open panel, then previous screen); at the first screen it leaves the app.

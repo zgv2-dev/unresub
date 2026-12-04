@@ -135,6 +135,10 @@ The app creates and uses passkeys through Android's Credential Manager, which on
 
 Without it the web app still works with passkeys; only the Android app can't sign in.
 
+## Notifications
+
+Nothing to configure. Browser notifications need the server on https (`PUBLIC_URL`); the server creates its Web Push keys on first start and stores them in `core.db`, so keep that file in backups or everyone has to turn browser notifications on again. The Android app fetches notifications from the server itself every 30 minutes, so it works behind any reverse proxy without Firebase.
+
 ## Moving from the single-user version
 
 Older versions kept everything in `/data/unresub.db` and used `UNRESUB_API_TOKEN`. When the new version starts with that file and no accounts, the setup screen says existing data was found. The old `UNRESUB_API_TOKEN` value works as the setup code (as does the code in the log). Creating the admin (with a passkey) then:

@@ -81,6 +81,20 @@ User edits (name, service, period, cancel URL, ignore) are stored as overrides k
 - **low_balance**: charges due on a subscriptions card in the next 3 days, summed in date order, that the card's own balance (credit limit ignored) won't cover. Charges in another currency are converted at today's monobank rates, rounded against you.
 - **on_main_card**: once any card is marked as the subscriptions card, every live subscription billed from another card.
 
+## Notifications (`packages/core/src/notify.ts`, `packages/server/src/notifier.ts`)
+
+Each user turns them on per device under Account → Notifications and picks the kinds:
+
+- **upcoming**: from the subscription's `remindDays` (default 1) calendar days before the charge, through the charge day.
+- **low_balance**: the subscriptions card won't cover charges due in the next 3 days.
+- **new_subscription**: a series that wasn't there on the previous run and charged in the last 14 days. Nothing is announced until every card's history has loaded, so the first backfill doesn't flood anyone.
+- **price_change**: a known subscription charged a different amount in the same currency.
+
+The server checks every user every 15 minutes and right after new bank data arrives, between 09:00 and 21:00 in the user's time zone (taken from their device). Each notification is stored once (`notifications` table in the user's database) and then:
+
+- **Browsers** get it through Web Push (service worker `packages/web/src/sw.ts`). The server generates its VAPID keys on first run and keeps them in `core.db`. Browsers only allow push on https (or localhost).
+- **The Android app** polls `GET /api/notifications?after=<id>` with its session every 30 minutes (WorkManager, `NotificationWorker.java`), so no Google push service or Firebase project is needed.
+
 ## Exchange rates
 
 Charges where neither side is UAH (USD charge on the USD card) get their UAH value from the stored `/bank/currency` snapshot closest to the charge time. Snapshots are saved hourly at most, on each sync and webhook, so history before the first run uses the oldest snapshot.

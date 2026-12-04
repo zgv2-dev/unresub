@@ -106,6 +106,38 @@ CREATE TABLE IF NOT EXISTS suppressed_subscriptions (
   manual     TEXT,              -- JSON of a manual subscription deleted by the dismissal, for Undo
   created_at INTEGER NOT NULL
 );
+
+-- Everything UnReSub told the person, once per dedupe key. The Android app pulls these by id.
+CREATE TABLE IF NOT EXISTS notifications (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  dedupe           TEXT NOT NULL UNIQUE,
+  kind             TEXT NOT NULL,
+  subscription_key TEXT,
+  title            TEXT NOT NULL,
+  body             TEXT NOT NULL,
+  created_at       INTEGER NOT NULL
+);
+
+-- What the last notification run saw of each subscription, to spot new ones and price changes.
+CREATE TABLE IF NOT EXISTS notify_snapshots (
+  key            TEXT PRIMARY KEY,
+  price          INTEGER NOT NULL,
+  currency       INTEGER NOT NULL,
+  last_charge_at INTEGER NOT NULL
+);
+
+-- Browser push endpoints (Web Push), one per browser the person turned notifications on in.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint   TEXT PRIMARY KEY,
+  p256dh     TEXT NOT NULL,
+  auth       TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 export interface AccountRow {
@@ -146,6 +178,27 @@ export interface OverrideRow {
   archived_at: number | null;
   updated_at: number;
 }
+
+export interface NotificationRecord {
+  id: number;
+  dedupe: string;
+  kind: string;
+  subscriptionKey: string | null;
+  title: string;
+  body: string;
+  createdAt: number;
+}
+
+export interface PushSubscriptionRow {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  created_at: number;
+}
+
+const toNotification = (r: Record<string, any>): NotificationRecord => ({
+  id: r.id, dedupe: r.dedupe, kind: r.kind, subscriptionKey: r.subscription_key, title: r.title, body: r.body, createdAt: r.created_at,
+});
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -246,6 +299,21 @@ export const openDb = (path: string) => {
     batch: db.prepare('SELECT * FROM suppressed_subscriptions WHERE batch = ?'),
     deleteBatch: db.prepare('DELETE FROM suppressed_subscriptions WHERE batch = ?'),
     unsuppressGroup: db.prepare('DELETE FROM suppressed_subscriptions WHERE group_key = ?'),
+    insertNotification: db.prepare(
+      'INSERT OR IGNORE INTO notifications (dedupe, kind, subscription_key, title, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ),
+    notificationsAfter: db.prepare('SELECT * FROM notifications WHERE id > ? ORDER BY id LIMIT ?'),
+    recentNotifications: db.prepare('SELECT * FROM notifications ORDER BY id DESC LIMIT ?'),
+    lastNotificationId: db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM notifications'),
+    snapshots: db.prepare('SELECT * FROM notify_snapshots'),
+    upsertSnapshot: db.prepare(
+      'INSERT INTO notify_snapshots (key, price, currency, last_charge_at) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET price = excluded.price, currency = excluded.currency, last_charge_at = excluded.last_charge_at',
+    ),
+    pushSubs: db.prepare('SELECT * FROM push_subscriptions'),
+    addPushSub: db.prepare('INSERT OR REPLACE INTO push_subscriptions (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?)'),
+    removePushSub: db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?'),
+    setting: db.prepare('SELECT value FROM user_settings WHERE key = ?'),
+    setSetting: db.prepare('INSERT INTO user_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value'),
   };
 
   return {
@@ -354,6 +422,39 @@ export const openDb = (path: string) => {
       return { found: rows.length > 0, manual: m ? (JSON.parse(m) as ManualSubscription) : null };
     },
     unsuppressGroup: (groupKey: string) => void q.unsuppressGroup.run(groupKey),
+
+    /** Stores a notification unless its dedupe key was used before; returns the new row or null. */
+    addNotification: (n: { dedupe: string; kind: string; subscriptionKey: string | null; title: string; body: string }, at = now()) => {
+      const r = q.insertNotification.run(n.dedupe, n.kind, n.subscriptionKey, n.title, n.body, at);
+      return r.changes ? ({ id: Number(r.lastInsertRowid), ...n, createdAt: at } satisfies NotificationRecord) : null;
+    },
+    notificationsAfter: (afterId: number, limit = 50): NotificationRecord[] => (q.notificationsAfter.all(afterId, limit) as Record<string, any>[]).map(toNotification),
+    recentNotifications: (limit = 50): NotificationRecord[] => (q.recentNotifications.all(limit) as Record<string, any>[]).map(toNotification),
+    lastNotificationId: () => (q.lastNotificationId.get() as { id: number }).id,
+    snapshots: () =>
+      new Map((q.snapshots.all() as Record<string, any>[]).map(r => [r.key as string, { key: r.key, price: r.price, currency: r.currency, lastChargeAt: r.last_charge_at }])),
+    saveSnapshots: (rows: { key: string; price: number; currency: number; lastChargeAt: number }[]) => {
+      db.exec('BEGIN');
+      try {
+        for (const r of rows) q.upsertSnapshot.run(r.key, r.price, r.currency, r.lastChargeAt);
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    },
+    pushSubscriptions: () => q.pushSubs.all() as unknown as PushSubscriptionRow[],
+    addPushSubscription: (s: Omit<PushSubscriptionRow, 'created_at'>) => void q.addPushSub.run(s.endpoint, s.p256dh, s.auth, now()),
+    removePushSubscription: (endpoint: string) => void q.removePushSub.run(endpoint),
+    getSetting: <T,>(key: string): T | null => {
+      const r = q.setting.get(key) as { value: string } | undefined;
+      try {
+        return r ? (JSON.parse(r.value) as T) : null;
+      } catch {
+        return null;
+      }
+    },
+    setSetting: (key: string, value: unknown) => void q.setSetting.run(key, JSON.stringify(value)),
   };
 };
 

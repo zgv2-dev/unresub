@@ -10,12 +10,20 @@ import { randomToken } from './crypto.ts';
 import { openDb } from './db.ts';
 import { env, loadInstanceKey } from './env.ts';
 import { SyncService } from './sync.ts';
+import { Notifier } from './notifier.ts';
 import { Tenants } from './tenants.ts';
 import { WebAuthn } from './webauthn.ts';
 
 const key = loadInstanceKey();
 const core = openCoreDb(join(env.dataDir, 'core.db'));
-const tenants = new Tenants(core, key, { dataDir: env.dataDir, publicUrl: env.publicUrl, backfillMonths: env.backfillMonths });
+const notifier = new Notifier(core, { instanceKey: key, publicUrl: env.publicUrl });
+const tenants: Tenants = new Tenants(core, key, {
+  dataDir: env.dataDir,
+  publicUrl: env.publicUrl,
+  backfillMonths: env.backfillMonths,
+  // New charges can mean a new subscription or a new price: check right away.
+  onChange: userId => void notifier.run(tenants.get(userId)).catch(e => console.error('[notify]', (e as Error).message)),
+});
 
 // A database from before accounts existed waits here, still receiving webhooks, until the first admin claims it.
 let legacy: LegacyData | null = null;
@@ -47,6 +55,7 @@ const app = createApp({
   legacy,
   webauthn: new WebAuthn({ publicUrl: env.publicUrl, androidCertFingerprints: env.androidCertFingerprints }),
   android: { package: env.androidPackage, fingerprints: env.androidCertFingerprints },
+  notifier,
 });
 
 // Serve the built web UI in production.
@@ -63,6 +72,9 @@ const syncEveryone = () => {
 };
 setInterval(syncEveryone, env.syncIntervalHours * 3_600_000).unref();
 syncEveryone();
+
+// Reminders depend on the clock as well as on bank data, so everyone is checked every 15 minutes.
+setInterval(() => void notifier.runAll(tenants.all()), 15 * 60_000).unref();
 
 serve({ fetch: app.fetch, port: env.port }, ({ port }) => {
   console.log(`UnReSub on http://localhost:${port} (data in ${env.dataDir})`);

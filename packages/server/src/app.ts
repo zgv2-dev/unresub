@@ -41,6 +41,8 @@ import { MonobankError } from './sources/monobank.ts';
 import type { SyncService } from './sync.ts';
 import type { Tenants } from './tenants.ts';
 import type { WebAuthn } from './webauthn.ts';
+import type { Notifier } from './notifier.ts';
+import { notificationSettings, saveNotificationSettings } from './notify-settings.ts';
 
 const PERIODS: Period[] = ['weekly', 'monthly', 'quarterly', 'semiannual', 'annual'];
 
@@ -237,6 +239,8 @@ export interface AppDeps {
   android?: { package: string; fingerprints: string[] };
   limits?: Limits;
   log?: (msg: string) => void;
+  /** Stores and pushes notifications; without it the endpoints still work but nothing is pushed. */
+  notifier?: Notifier;
 }
 
 /** Recovery codes are compared case- and dash-insensitively. */
@@ -926,6 +930,39 @@ export const createApp = (deps: AppDeps) => {
   });
 
   // Split a merchant into separate subscriptions by price, or undo it. Keyed by the group, so new charges follow.
+  // --- Notifications ---
+  api.get('/notifications/settings', c =>
+    c.json({ settings: notificationSettings(c.var.tenant.db), webPushKey: deps.notifier?.vapidPublicKey ?? null }),
+  );
+  api.put('/notifications/settings', async c => {
+    const body = await readJson(c);
+    const settings = saveNotificationSettings(c.var.tenant.db, { kinds: body.kinds as Record<string, unknown> | undefined, timeZone: body.timeZone });
+    return c.json({ settings, webPushKey: deps.notifier?.vapidPublicKey ?? null });
+  });
+  /** A browser's Web Push subscription (PushSubscription.toJSON()). */
+  api.put('/notifications/push', async c => {
+    const body = await readJson(c);
+    const keys = body.keys as { p256dh?: unknown; auth?: unknown } | undefined;
+    if (typeof body.endpoint !== 'string' || !/^https:\/\//.test(body.endpoint) || body.endpoint.length > 2_000
+      || typeof keys?.p256dh !== 'string' || typeof keys?.auth !== 'string') {
+      throw new HTTPException(400, { message: 'Bad push subscription' });
+    }
+    c.var.tenant.db.addPushSubscription({ endpoint: body.endpoint, p256dh: keys.p256dh, auth: keys.auth });
+    return c.body(null, 204);
+  });
+  api.delete('/notifications/push', async c => {
+    const body = await readJson(c);
+    if (typeof body.endpoint === 'string') c.var.tenant.db.removePushSubscription(body.endpoint);
+    return c.body(null, 204);
+  });
+  /** Notifications newer than `after` (the Android app polls this), or the latest ones. `latestId` lets a new device start from now. */
+  api.get('/notifications', c => {
+    const { db } = c.var.tenant;
+    const after = Number(c.req.query('after'));
+    const items = Number.isInteger(after) && after >= 0 ? db.notificationsAfter(after) : db.recentNotifications(30);
+    return c.json({ items, latestId: db.lastNotificationId() });
+  });
+
   api.put('/split-groups/:groupKey', c => (c.var.tenant.db.setSplit(c.req.param('groupKey'), true), c.body(null, 204)));
   api.delete('/split-groups/:groupKey', c => (c.var.tenant.db.setSplit(c.req.param('groupKey'), false), c.body(null, 204)));
 

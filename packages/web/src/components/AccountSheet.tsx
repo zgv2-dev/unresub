@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { admin, auth, getServer, saveFile, type Invite, type Passkey, type User } from '../api.ts';
 import { fmtDate } from '../format.ts';
 import { Icon } from './Icon.tsx';
+import { NotificationsPanel } from './NotificationsPanel.tsx';
 import { Sheet } from './Sheet.tsx';
 
-/** Account: passkeys, recovery codes, export, sign out, delete. Admins also manage who can join. Admins never see others' bank data. */
+/** Account: notifications, passkeys, recovery codes, export, sign out, delete. Admins also manage who can join. Admins never see others' bank data. */
 export const AccountSheet = ({ user, onClose, onLogout }: { user: User; onClose: () => void; onLogout: () => void }) => {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const run = async (fn: () => Promise<unknown>, ok?: string) => {
@@ -67,6 +68,8 @@ export const AccountSheet = ({ user, onClose, onLogout }: { user: User; onClose:
       }
     >
       {msg && <p className={`small ${msg.ok ? 'muted' : 'error'}`}>{msg.text}</p>}
+
+      <NotificationsPanel />
 
       <div className="divider-title">Passkeys</div>
       <ul className="list card">

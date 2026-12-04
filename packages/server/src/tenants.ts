@@ -18,6 +18,8 @@ export interface TenantOptions {
   publicUrl: string | null;
   backfillMonths: number;
   log?: (msg: string) => void;
+  /** New bank data arrived for this user. */
+  onChange?: (userId: string) => void;
 }
 
 const USER_ID = /^u_[\w-]{8,}$/;
@@ -64,6 +66,7 @@ export class Tenants {
       backfillMonths: this.opts.backfillMonths,
       log: this.opts.log,
       rates: this.core,
+      onChange: this.opts.onChange && (() => this.opts.onChange!(userId)),
     });
     const t = { userId, db, sync };
     this.#open.set(userId, t);

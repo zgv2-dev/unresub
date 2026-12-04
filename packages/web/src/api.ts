@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { browserSupportsWebAuthn, startAuthentication, startRegistration } from '@simplewebauthn/browser';
-import type { Alert, DetectionStatus, Period } from '@unresub/core';
+import type { Alert, DetectionStatus, NotificationKind, NotificationSettings, Period } from '@unresub/core';
 
 const SERVER_KEY = 'unresub.server';
 const TOKEN_KEY = 'unresub.session';
@@ -29,7 +29,11 @@ export const setServer = (url: string | null) => store.set(SERVER_KEY, url?.trim
 
 // The app keeps a bearer token (cookies don't cross from the WebView's origin); the browser uses an httpOnly cookie plus a CSRF token.
 const getToken = () => (isNative ? store.get(TOKEN_KEY) : null);
-const setToken = (t: string | null) => isNative && store.set(TOKEN_KEY, t);
+const setToken = (t: string | null) => {
+  if (!isNative) return;
+  store.set(TOKEN_KEY, t);
+  if (!t) void nativeSession(null);
+};
 let csrfToken: string | null = null;
 
 export class ApiError extends Error {
@@ -165,6 +169,7 @@ const client = isNative ? 'app' : 'web';
 const signedIn = (r: SignedIn) => {
   csrfToken = r.csrfToken;
   if (r.token) setToken(r.token);
+  void nativeSession(r.user.id);
   return r;
 };
 
@@ -172,6 +177,7 @@ export const auth = {
   status: async () => {
     const s = await call<AuthStatus>('/auth/status');
     csrfToken = s.csrfToken;
+    if (s.user) void nativeSession(s.user.id);
     return s;
   },
   /** Setup (first admin, with the setup code) or sign-up (open, or with an invite). */
@@ -190,6 +196,8 @@ export const auth = {
   /** Accounts made before passkeys: one last password sign-in, only to add a passkey. */
   passwordOnce: (username: string, password: string) => send<SignedIn>('POST', '/auth/login', { username, password, client }).then(signedIn),
   logout: async () => {
+    // This browser shouldn't keep getting the account's notifications after signing out.
+    if (!isNative) await deviceNotifications.disable().catch(() => {});
     await send<void>('POST', '/auth/logout').catch(() => {});
     csrfToken = null;
     setToken(null);
@@ -472,4 +480,123 @@ export const api = {
   setSubscriptionCard: (id: string, isSubscriptionCard: boolean) =>
     call<void>(`/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ isSubscriptionCard }) }),
   catalog: () => call<CatalogEntry[]>('/catalog'),
+};
+
+// --- Notifications ---
+
+export type { NotificationKind, NotificationSettings };
+
+export interface NotificationItem {
+  id: number;
+  kind: NotificationKind;
+  subscriptionKey: string | null;
+  title: string;
+  body: string;
+  createdAt: number;
+}
+
+type SettingsReply = { settings: NotificationSettings; webPushKey: string | null };
+
+export const notificationsApi = {
+  settings: () => call<SettingsReply>('/notifications/settings'),
+  save: (patch: { kinds?: Partial<Record<NotificationKind, boolean>>; timeZone?: string }) => send<SettingsReply>('PUT', '/notifications/settings', patch),
+  list: (after?: number) => call<{ items: NotificationItem[]; latestId: number }>(`/notifications${after != null ? `?after=${after}` : ''}`),
+};
+
+/**
+ * The Android app shows notifications itself (NotificationsPlugin): a background job polls
+ * /api/notifications with the session token, so no Google push service is involved.
+ */
+const NativeNotifications = registerPlugin<{
+  setSession(o: { server: string; token: string | null; userId: string | null }): Promise<void>;
+  enable(o: { afterId: number }): Promise<{ permission: 'granted' | 'denied' | 'prompt' }>;
+  disable(): Promise<void>;
+  status(): Promise<{ enabled: boolean; permission: 'granted' | 'denied' | 'prompt' }>;
+}>('UnresubNotifications');
+
+/** Keeps the background job's server, token and user in step with the app's session. */
+const nativeSession = async (userId: string | null) => {
+  if (!isNative) return;
+  await NativeNotifications.setSession({ server: getServer(), token: userId ? getToken() : null, userId }).catch(() => {});
+};
+
+export interface DeviceNotifications {
+  /** This device can show notifications from UnReSub. */
+  supported: boolean;
+  enabled: boolean;
+  /** The person refused permission; only system or browser settings can undo that. */
+  blocked: boolean;
+}
+
+const SW_URL = import.meta.env.DEV ? '/src/sw.ts' : '/sw.js';
+
+const pushSupported = () => typeof window !== 'undefined' && window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+
+const keyBytes = (b64url: string) => Uint8Array.from(atob(b64url.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+
+const sameKey = (a: ArrayBuffer | null | undefined, b: Uint8Array) => !!a && a.byteLength === b.length && new Uint8Array(a).every((v, i) => v === b[i]);
+
+const browserSubscription = async () => (await navigator.serviceWorker.getRegistration('/'))?.pushManager.getSubscription() ?? null;
+
+const isUnimplemented = (e: unknown) => (e as { code?: string })?.code === 'UNIMPLEMENTED';
+
+export const deviceNotifications = {
+  status: async (): Promise<DeviceNotifications> => {
+    if (isNative) {
+      try {
+        const s = await NativeNotifications.status();
+        return { supported: true, enabled: s.enabled && s.permission === 'granted', blocked: s.permission === 'denied' };
+      } catch {
+        return { supported: false, enabled: false, blocked: false };
+      }
+    }
+    if (!pushSupported()) return { supported: false, enabled: false, blocked: false };
+    const blocked = Notification.permission === 'denied';
+    const enabled = Notification.permission === 'granted' && !!(await browserSubscription().catch(() => null));
+    return { supported: true, enabled, blocked };
+  },
+
+  enable: async (): Promise<DeviceNotifications> => {
+    if (isNative) {
+      const { latestId } = await notificationsApi.list();
+      await nativeSession((await auth.me()).id);
+      try {
+        const { permission } = await NativeNotifications.enable({ afterId: latestId });
+        return { supported: true, enabled: permission === 'granted', blocked: permission === 'denied' };
+      } catch (e) {
+        if (isUnimplemented(e)) throw new Error('Update the app to get notifications.');
+        throw e;
+      }
+    }
+    const { webPushKey } = await notificationsApi.settings();
+    if (!webPushKey) throw new Error("This server can't send notifications. Update it to the latest version.");
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') return { supported: true, enabled: false, blocked: permission === 'denied' };
+    const reg = await navigator.serviceWorker.register(SW_URL, { scope: '/', type: import.meta.env.DEV ? 'module' : 'classic' });
+    await navigator.serviceWorker.ready;
+    const key = keyBytes(webPushKey);
+    let sub = await reg.pushManager.getSubscription();
+    // A subscription made for another server key can't receive this server's pushes.
+    if (sub && !sameKey(sub.options.applicationServerKey, key)) {
+      await sub.unsubscribe();
+      sub = null;
+    }
+    sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    await send<void>('PUT', '/notifications/push', sub.toJSON());
+    return { supported: true, enabled: true, blocked: false };
+  },
+
+  disable: async () => {
+    if (isNative) {
+      await NativeNotifications.disable().catch(e => {
+        if (!isUnimplemented(e)) throw e;
+      });
+      return;
+    }
+    if (!pushSupported()) return;
+    const sub = await browserSubscription();
+    if (!sub) return;
+    await send<void>('DELETE', '/notifications/push', { endpoint: sub.endpoint }).catch(() => {});
+    await sub.unsubscribe();
+  },
 };
