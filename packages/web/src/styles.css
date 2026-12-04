@@ -903,3 +903,23 @@ code { font: 12.5px ui-monospace, 'SF Mono', Menlo, monospace; background: var(-
 /* First paint while the session loads: the same mark, size and place as the Android splash. */
 .boot { min-height: 100dvh; display: grid; place-items: center; }
 .boot .brand-mark { width: 112px; height: 112px; border-radius: 32px; }
+
+/* Frosted glass navigation: the top bars and the bottom bar blur what scrolls under them. */
+:root {
+  --nav-glass: rgb(255 255 255 / 0.42);
+  --nav-glass-edge: rgb(255 255 255 / 0.75);
+  --nav-blur: blur(28px) saturate(1.8);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) { --nav-glass: rgb(14 22 22 / 0.52); --nav-glass-edge: rgb(255 255 255 / 0.07); }
+}
+:root[data-theme='dark'] { --nav-glass: rgb(14 22 22 / 0.52); --nav-glass-edge: rgb(255 255 255 / 0.07); }
+.topbar, .desk-header, .tabbar {
+  background: var(--nav-glass);
+  backdrop-filter: var(--nav-blur); -webkit-backdrop-filter: var(--nav-blur);
+}
+.topbar, .desk-header { border-bottom: 1px solid var(--nav-glass-edge); }
+.tabbar { border: 1px solid var(--nav-glass-edge); box-shadow: var(--shadow-lg), inset 0 1px 0 var(--nav-glass-edge); }
+.desk-header { position: sticky; top: 0; z-index: 15; }
+/* The desktop header is 64px plus its 1px edge, so pinned blocks start below it. */
+.desk-main .txn-head { top: 65px; max-height: calc(100dvh - 65px - 32px); }
